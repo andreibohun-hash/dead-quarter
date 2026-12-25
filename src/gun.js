@@ -1,0 +1,70 @@
+'use strict';
+// ---------------------------------------------------------------------------
+// Оружие от первого лица: автомат с заменяемыми деталями, дробовик, миниган, руки в перчатках.
+// Живёт в группе, которая повторяет камеру. Отдача, качание, перезарядка, гильзы, вспышка, фонарь.
+// Все позы — в метрах от глаз: x вправо, y вверх, z назад. Стволы смотрят в −z, начало координат — у спуска.
+// ---------------------------------------------------------------------------
+const GUN_POSE = {
+  // at — где спуск; tilt — наклон к центру кадра; tip — дуло; eject — окно гильз; l / r — руки [x, y, z, rx, ry, rz, масштаб]
+  rifle:   { at: [0.088, -0.152, -0.450], tilt: [0.012, 0.02, -0.05], tip: [0, 0.0105, -0.50], eject: [0.022, 0.018, -0.04], back: 0.028, up: 0.020, r: [0.028, -0.193, 0.131, 0, -1.5708, 0, 0.28], l: [-0.206, -0.126, -0.145, 0, 3.8416, 1.5708, 0.30] },
+  shotgun: { at: [0.090, -0.160, -0.450], tilt: [0.012, 0.02, -0.05], tip: [0, 0.020, -0.54], eject: [0.024, 0.014, -0.04], back: 0.085, up: 0.085, r: [0.028, -0.193, 0.131, 0, -1.5708, 0, 0.28], l: [-0.206, -0.134, -0.185, 0, 3.8416, 1.5708, 0.30] },
+  minigun: { at: [0.115, -0.300, -0.470], tilt: [0.012, 0.02, -0.03], tip: [-0.018, 0.109, -0.80], eject: [0.09, 0.05, -0.20], back: 0.010, up: 0.006, r: [0.050, -0.10, 0.20, 0, -1.5708, 0, 0.28], l: [-0.215, 0.055, 0.02, 0, 3.8416, 1.5708, 0.30] },
+};
+function createGun(g) {
+  const { THREE, scene, U, near } = g, R = g.R, V3 = THREE.Vector3, T = g.tex, root = new THREE.Group(), hold = new THREE.Group(), body = new THREE.Group(); scene.add(root); root.add(hold); hold.add(body);
+  const gl = { uLp: { value: near.uLp.value.map((v) => v.clone()) }, uLc: { value: near.uLc.value.map((v) => v.clone()) } }, KEY = [[[-0.75, 0.75, -0.55], [1.5, 1.25, 1.0]], [[0.95, 0.5, -1.0], [0.55, 0.8, 1.25]], [[-0.6, -0.55, -0.8], [0.75, 0.32, 0.10]], [[0.2, 1.1, -2.2], [1.3, 0.75, 0.38]]];
+  const M = {}, mk = (k, o = {}) => { const m = g.objMat(T[k], { gun: true, side: THREE.DoubleSide, ...o }); m.uniforms.uLp = gl.uLp; m.uniforms.uLc = gl.uLc; return m; }; for (const k of ['rifle_a', 'rifle_b', 'shotgun_a', 'minigun', 'hand_r', 'hand_l']) M[k] = mk(k); M.brass = mk(null, { tint: [0.62, 0.38, 0.12], met: 1, ro: 0.28 }); M.shell = mk(null, { tint: [0.45, 0.03, 0.02], met: 0, ro: 0.45 });
+  const mesh = (geo, m, p = body) => { const o = new THREE.Mesh(g.models[geo] || geo, m); o.frustumCulled = false; o.layers.set(1); p.add(o); return o; };
+  const sets = { rifle: new THREE.Group(), shotgun: new THREE.Group(), minigun: new THREE.Group() }; Object.values(sets).forEach((s) => body.add(s));
+  const P = { base: mesh('rifle_base', M.rifle_a, sets.rifle), bolt: mesh('rifle_bolt', M.rifle_a, sets.rifle), trig: mesh('rifle_trigger', M.rifle_a, sets.rifle) }, alt = {}; for (const k of ['barrel', 'mag', 'sight']) alt[k] = [0, 1, 2, 3].map((i) => mesh('rifle_' + k + i, M.rifle_b, sets.rifle));
+  const SG = { base: mesh('shotgun_base', M.shotgun_a, sets.shotgun), bolt: mesh('shotgun_bolt', M.shotgun_a, sets.shotgun), pump: mesh('shotgun_pump', M.shotgun_a, sets.shotgun), trig: mesh('shotgun_trigger', M.shotgun_a, sets.shotgun) };
+  const mgB = mesh('minigun_minigun_body_LOD0', M.minigun, sets.minigun), axle = new THREE.Group(), AX = [-0.018, 0.109]; axle.position.set(AX[0], AX[1], 0); sets.minigun.add(axle); const mgR = mesh('minigun_minigun_barrels_LOD0', M.minigun, axle); mgR.position.set(-AX[0], -AX[1], 0);
+  const hr = mesh('hand_r', M.hand_r), hl = mesh('hand_l', M.hand_l);
+  // Счётчик патронов на коробке автомата
+  const cv = document.createElement('canvas'); cv.width = 128; cv.height = 52; const cx = cv.getContext('2d'), ct = new THREE.CanvasTexture(cv); ct.colorSpace = THREE.SRGBColorSpace; const scr = new THREE.Mesh(new THREE.PlaneGeometry(0.038, 0.0155), new THREE.MeshBasicMaterial({ map: ct, toneMapped: false })); scr.rotation.y = -Math.PI / 2; scr.position.set(-0.0318, 0.0205, 0.020); scr.layers.set(1); scr.frustumCulled = false; sets.rifle.add(scr); let shown = '';
+  scr.material.onBeforeCompile = (s) => { s.vertexShader = s.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n gl_Position.z = (gl_Position.z / gl_Position.w * .03 - .97) * gl_Position.w - .00002 * gl_Position.w;'); };
+  function counter(n, m) { const s = n + '/' + m; if (s === shown) return; shown = s; const low = n <= m * 0.25; cx.fillStyle = '#020504'; cx.fillRect(0, 0, 128, 52); cx.font = '700 44px Oswald, sans-serif'; cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillStyle = low ? '#ff5a3c' : '#8ff0d2'; cx.fillText(String(n), 64, 29); ct.needsUpdate = true; }
+  // Дульная вспышка: два крестовых спрайта у дула
+  const fxm = (tex) => new THREE.MeshBasicMaterial({ map: T.fx, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, side: THREE.DoubleSide, toneMapped: false, color: new THREE.Color(4.2, 1.9, 0.62) }), cell = (i) => { const q = new THREE.PlaneGeometry(1, 1), u = q.attributes.uv; for (let k = 0; k < 4; k++) u.setXY(k, ((i % 4) + 0.5 + (u.getX(k) - 0.5) * 0.97) / 4, (Math.floor(i / 4) + 0.5 + (u.getY(k) - 0.5) * 0.97) / 4); return q; };
+  const fl = [6, 13].map((i) => { const o = new THREE.Mesh(cell(i), fxm()); o.visible = false; o.layers.set(1); o.renderOrder = 45; o.frustumCulled = false; body.add(o); return o; }), side = new THREE.Mesh(cell(7), fxm()); side.visible = false; side.layers.set(1); side.renderOrder = 45; side.frustumCulled = false; body.add(side);
+  // Гильзы
+  const cg = g.plain(new THREE.CylinderGeometry(0.0034, 0.0038, 0.024, 10)), sg = g.plain(new THREE.CylinderGeometry(0.0085, 0.0085, 0.052, 12)), casings = Array.from({ length: 26 }, () => { const o = new THREE.Mesh(cg, M.brass); o.visible = false; o.layers.set(1); o.frustumCulled = false; root.add(o); return { o, v: new V3(), w: new V3(), t: 9 }; });
+  const st = { kick: 0, kv: 0, up: 0, uv: 0, side: 0, sv: 0, fire: 0, bolt: 0, pump: 0, spin: 0, heat: 0, sway: [0, 0], ly: 0, lp: 0, id: 'rifle', show: 1, swap: 0, light: 0, bob: 0 }, A = new V3(), B = new V3(), E = new THREE.Euler(0, 0, 0, 'YXZ'); const lerp = (a, b, k) => a + (b - a) * k, ss = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const gun = { root, hold, body, st, visible: true, M, sets, alt, hr, hl, pose: GUN_POSE, tip: new V3() };
+  gun.set = (id, parts) => { st.id = id; for (const k in sets) sets[k].visible = k === id; for (const k of ['barrel', 'mag', 'sight']) alt[k].forEach((o, i) => { o.visible = i === parts[k]; }); gun.parts = parts; shown = ''; };
+  gun.flashPart = (k) => { st.part = k; st.partT = 1; };
+  gun.set('rifle', { barrel: 0, mag: 0, sight: 0, ammo: 0 });
+  const TIP = [-0.50, -0.53, -0.575, -0.605];
+  g.muzzleW = () => { const p = GUN_POSE[st.id].tip; return new V3(p[0], p[1], st.id === 'rifle' ? TIP[gun.parts.barrel] : p[2]).applyMatrix4(body.matrixWorld); };
+  gun.frame = (W, dt, ev) => {
+    const c = GUN_POSE[st.id], cam = g.cam, v = g.view; root.visible = gun.visible; if (!gun.visible) { U.uMuzC.value.set(0, 0, 0); U.uTorC.value.multiplyScalar(0.9); return; } root.position.copy(cam.position); root.quaternion.copy(cam.quaternion); st.bench = (st.bench || 0) + ((gun.bench ? 1 : 0) - (st.bench || 0)) * Math.min(1, dt * 7);
+    for (const e of ev) if (e.k === 'shot') {
+      const k = e.gun === 'shotgun' ? 1 : e.gun === 'minigun' ? 0.55 : 0.8; st.kv += c.back * 38; st.uv += c.up * 34 * (0.8 + R() * 0.4); st.sv += (R() - 0.5) * 0.9 * k; st.fire = 1; st.bolt = 1; if (e.gun === 'shotgun') st.pump = 1; st.light = 1; st.fr = R() * 6.28; st.fs = 0.75 + R() * 0.5;
+      const q = casings.reduce((a, b) => (b.t > a.t ? b : a)); q.t = 0; q.o.visible = true; q.o.geometry = e.gun === 'shotgun' ? sg : cg; q.o.material = e.gun === 'shotgun' ? M.shell : M.brass; q.o.position.set(...c.eject).applyMatrix4(body.matrixWorld); root.worldToLocal(q.o.position); q.v.set(1.1 + R() * 0.9, 1.3 + R() * 0.8, 0.25 + R() * 0.5); q.w.set(R() * 30, R() * 30, R() * 30); q.o.rotation.set(R() * 6, R() * 6, R() * 6);
+      const p = g.muzzleW(); if (R() < 0.7) g.puff({ x: p.x, y: p.y + 0.01, z: p.z - 0.1, vx: (R() - 0.5) * 0.3, vy: 0.35, vz: -0.8, r: 0.03, gr: 0.32, life: 0.5 + R() * 0.3, tex: 0, c: [0.055, 0.055, 0.06], a: 0.20, inA: 0.05 });
+    }
+    // пружины отдачи
+    st.kv += (-st.kick * 420 - st.kv * 27) * dt; st.kick += st.kv * dt; st.uv += (-st.up * 330 - st.uv * 24) * dt; st.up += st.uv * dt; st.sv += (-st.side * 300 - st.sv * 22) * dt; st.side += st.sv * dt; st.fire = Math.max(0, st.fire - dt * 17); st.light = Math.max(0, st.light - dt * 15); st.bolt = Math.max(0, st.bolt - dt * 16); st.pump = Math.max(0, st.pump - dt * 2.3); st.heat += (W.heat - st.heat) * Math.min(1, dt * 2);
+    // куда смотрит ствол: в точку под прицелом
+    const dy = W.aim.yaw - v.yaw, dp = W.aim.pitch - v.pitch, vy = (W.aim.yaw - st.ly) / Math.max(dt, 1e-3), vp = (W.aim.pitch - st.lp) / Math.max(dt, 1e-3); st.ly = W.aim.yaw; st.lp = W.aim.pitch; st.sway[0] += (Math.max(-0.05, Math.min(0.05, -vy * 0.014)) - st.sway[0]) * Math.min(1, dt * 9); st.sway[1] += (Math.max(-0.05, Math.min(0.05, vp * 0.014)) - st.sway[1]) * Math.min(1, dt * 9);
+    const br = Math.sin(g.t * 1.35), wk = v.walk || 0, w1 = Math.sin(g.t * 8.4) * wk, w2 = Math.abs(Math.cos(g.t * 8.4)) * wk; let x = c.at[0] + dy * 0.16 + st.sway[0] * 0.25 + w1 * 0.010, y = c.at[1] + dp * 0.12 + br * 0.0022 - w2 * 0.014 + st.sway[1] * 0.2, z = c.at[2] + st.kick, rx = dp + c.tilt[0] + st.up * 1.4 + br * 0.003 + st.sway[1], ry = -dy + c.tilt[1] + st.sway[0] + st.side * 0.5, rz = c.tilt[2] - st.sway[0] * 1.6 + st.side * 0.8 + w1 * 0.02;
+    // перезарядка: наклон, магазин вниз, новый магазин, удар по затвору
+    let ml = 0, hx = 0, hy = 0, hz = 0; const u = W.reload > 0 ? 1 - W.reload / W.reloadT : 0;
+    if (W.reload > 0) { const a = ss(0, 0.14, u) * (1 - ss(0.80, 1, u)); rx += a * 0.20; rz += a * 0.42; ry += a * 0.10; x -= a * 0.030; y += a * 0.028; const out = ss(0.10, 0.30, u), inn = ss(0.44, 0.66, u); ml = out * (1 - inn); hy = -0.24 * ml - 0.055 * a; hz = 0.12 * a; hx = 0.012 * a; const bump = Math.exp(-(((u - 0.67) / 0.02) ** 2)) + Math.exp(-(((u - 0.86) / 0.025) ** 2)); y += bump * 0.010; rx += bump * 0.03; st.bolt = Math.max(st.bolt, ss(0.80, 0.86, u) * (1 - ss(0.87, 0.92, u))); }
+    if (W.done === 'lose') { st.drop = Math.min(1, (st.drop || 0) + dt * 1.2); } else st.drop = 0; const low = Math.max(st.drop || 0, 1 - st.show); y -= low * 0.28; rx -= low * 0.6; rz += low * 0.5;
+    for (let i = 0; i < 4; i++) { gl.uLp.value[i].copy(near.uLp.value[i]); gl.uLc.value[i].copy(near.uLc.value[i]); if (st.bench > 0.01) { gl.uLp.value[i].lerp(A.fromArray(KEY[i][0]).applyQuaternion(cam.quaternion).add(cam.position), st.bench); gl.uLc.value[i].lerp(A.fromArray(KEY[i][1]), st.bench); } }
+    // осмотр между волнами: оружие боком, во всю ширину кадра
+    if (st.bench > 0.002) { const b = st.bench, s0 = Math.sin(g.t * 0.6), mid = st.id === 'minigun' ? 0.34 : st.id === 'shotgun' ? 0.12 : 0.08; x = lerp(x, 0.0 + mid * 0.93, b); y = lerp(y, 0.150 + Math.max(0, cam.aspect - 0.48) * 1.35 + s0 * 0.004, b); z = lerp(z, st.id === 'minigun' ? -1.55 : -1.28, b); rx = lerp(rx, 0.10 + s0 * 0.03, b); ry = lerp(ry, 1.22 + Math.sin(g.t * 0.43) * 0.14, b); rz = lerp(rz, 0.04, b); } st.partT = Math.max(0, (st.partT || 0) - dt * 1.6); hr.visible = hl.visible = st.bench < 0.35;
+    { const e = Math.pow(st.partT, 2) * 0.9; for (const k of ['barrel', 'mag', 'sight']) alt[k].forEach((o) => { o.scale.setScalar(st.part === k ? 1 + 0.16 * Math.sin(st.partT * Math.PI) * st.partT : 1); }); M.rifle_b.uniforms.uEmis.value.set(e, e * 0.45, e * 0.1); }
+    hold.position.set(x, y, z); hold.rotation.set(rx, ry, rz, 'YXZ'); P.bolt.position.z = st.bolt * 0.046; SG.bolt.position.z = Math.sin(Math.min(1, st.pump * 1.25) * Math.PI) * 0.06; const pu = st.id === 'shotgun' ? Math.sin(Math.min(1, Math.max(0, st.pump * 1.6 - 0.35)) * Math.PI) * 0.085 : 0; SG.pump.position.z = pu; P.trig.rotation.x = W.hold ? 0.18 : 0;
+    alt.mag.forEach((o) => { o.position.set(0, -ml * 0.26, ml * 0.06); o.rotation.x = ml * 0.35; }); st.spin += (W.spin || 0) * dt * 46; axle.rotation.z = -st.spin;
+    const set = (o, q, X, Y, Z) => { o.position.set(q[0] + X, q[1] + Y, q[2] + Z); o.rotation.set(q[3], q[4], q[5], 'YXZ'); o.scale.setScalar(q[6]); }; set(hr, c.r, 0, 0, 0); set(hl, c.l, hx, hy, hz + pu);
+    M.rifle_b.uniforms.uHot.value = Math.max(0, st.heat - 0.45) * 1.5; counter(W.ammo, W.gun.mag);
+    root.updateMatrixWorld(true); const m = g.muzzleW(); gun.tip.copy(m); const fr = st.fire > 0.45; fl.forEach((o, i) => { o.visible = fr; if (fr) { const p = c.tip; o.position.set(p[0], p[1], (st.id === 'rifle' ? TIP[gun.parts.barrel] : p[2]) - 0.035 - i * 0.05); o.rotation.set(0, 0, st.fr + i * 1.1); o.scale.setScalar((st.id === 'shotgun' ? 0.27 : st.id === 'minigun' ? 0.17 : 0.150) * st.fs * (i ? 1.25 : 1)); } }); side.visible = fr && st.id !== 'minigun'; if (fr) { side.position.copy(fl[0].position); side.position.z -= 0.09; side.rotation.set(0, Math.PI / 2, 0); side.scale.set(0.34 * st.fs, 0.09, 1); }
+    U.uMuzP.value.copy(m).add(A.set(0, 0.06, -0.25).applyQuaternion(cam.quaternion)); const li = st.light * st.light * (st.id === 'shotgun' ? 34 : 17) * (0.8 + 0.4 * R()); U.uMuzC.value.set(1, 0.62, 0.28).multiplyScalar(li);
+    // фонарь под стволом
+    A.set(Math.sin(W.aim.yaw) * Math.cos(W.aim.pitch), Math.sin(W.aim.pitch) + st.up * 0.4, -Math.cos(W.aim.yaw) * Math.cos(W.aim.pitch)); U.uTorP.value.copy(cam.position).add(B.set(0.10, -0.10, -0.35).applyQuaternion(cam.quaternion)); U.uTorD.value.lerp(A, Math.min(1, dt * 22)).normalize(); const tk = (gun.torch === undefined ? 1 : gun.torch) * 17; U.uTorC.value.set(0.92, 0.97, 1.0).multiplyScalar(tk);
+    for (const q of casings) if (q.o.visible) { q.t += dt; q.v.y -= 7.5 * dt; q.o.position.addScaledVector(q.v, dt); q.o.rotation.x += q.w.x * dt; q.o.rotation.y += q.w.y * dt; if (q.t > 0.8) q.o.visible = false; }
+  };
+  return gun;
+}
