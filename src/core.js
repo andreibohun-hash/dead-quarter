@@ -25,6 +25,9 @@ const CFG = {
   LEG_MUL: 0.7,          // множитель урона в ноги
   LEG_HP: 0.62,          // доля здоровья, после которой ноги подламываются
   VEST_MUL: 0.35,        // доля урона, проходящая через жилет
+  PUSH_MAX: 1.3, PUSH_TOUGH: 0.5, // предел отброса, м: дробь складывается, без предела выстрел в упор уносил врага на полулицы
+  RAGE_AT: 45, RAGE_T: 30, RAGE_V: 0.4, // напор: через столько секунд после выхода последнего зомби остальные звереют — быстрее и хуже отбрасываются
+  PUSH_END: 16,            // дальше этой дистанции попадания не отталкивают, м (в полную силу — на 9 м ближе)
   STAGGER: 0.55,         // насколько попадание сбивает шаг (доля скорости)
   RELEASE_RELOAD: 0.16,  // через сколько после отпускания пальца начинается перезарядка, с
   HURT_SAFE: 0.9,        // неуязвимость после удара, с
@@ -49,7 +52,7 @@ const CFG = {
 const GUNS = {
   // rpm — темп; dmg — урон пули; mag — магазин; fast/slow — перезарядка (сам отпустил / магазин пуст), с; gl — каждый какой выстрел граната
   rifle:   { rpm: 620,  dmg: 32, mag: 30,  pellets: 1, spread: 0.0040, kick: 0.0042, fast: 0.95, slow: 1.95, spin: 0,    push: 0.25, gl: 1 },
-  shotgun: { rpm: 92,   dmg: 27, mag: 8,   pellets: 9, spread: 0.0330, kick: 0.0300, fast: 1.05, slow: 2.00, spin: 0,    push: 1.6,  gl: 0.25 },
+  shotgun: { rpm: 92,   dmg: 34, mag: 8,   pellets: 9, spread: 0.0330, kick: 0.0300, fast: 1.05, slow: 2.00, spin: 0,    push: 1.6,  gl: 0.25 },
   minigun: { rpm: 1500, dmg: 28, mag: 190, pellets: 1, spread: 0.0110, kick: 0.0012, fast: 1.40, slow: 2.30, spin: 0.25, push: 0.18, gl: 2.4 },
 };
 const GUN_ORDER = ['rifle', 'shotgun', 'minigun'];
@@ -198,7 +201,7 @@ function createWave(run) {
   const barrels = st.barrels.concat(EXTRA_BARRELS[def.station].slice(0, nb * 2)).map(([x, s], i) => ({ id: i, x, s, hp: CFG.BARREL_HP, dead: false }));
   return { run, def, station: def.station, base: st.s, rnd: rngOf(run, 3), t: 0, q, left: q.length, total: q.length, z: [], nid: 1, ev: [], junk: [], fuses: [], barrels, blocks: st.blocks,
     aim: { yaw: 0, pitch: -0.02 }, hold: false, heldT: 0, freeT: 0, gun: g, ammo: g.mag, cd: 0, spin: 0, reload: 0, reloadT: 0, heat: 0, kick: 0, fresh: 0, fury: 0, furyT: 0, slow: 0, slowCd: 0, gl: 0, cn: 0,
-    shield: has(run, 'shield') > 0, hearts: run.hearts, safe: 0, cash: 0, kills: 0, heads: 0, shots: 0, hits: 0, slots: [null, null, null], done: null, clearT: 0, shapes: simShapes, target: null };
+    shield: has(run, 'shield') > 0, hearts: run.hearts, safe: 0, cash: 0, kills: 0, heads: 0, shots: 0, hits: 0, slots: [null, null, null], due: q.length ? q[q.length - 1].t : 0, rage: 0, done: null, clearT: 0, shapes: simShapes, target: null };
 }
 function emit(W, k, o) { W.ev.push(Object.assign({ k, t: W.t }, o)); }
 
@@ -259,7 +262,7 @@ function hurt(W, z, dmg, part, info) {
   } else if (part === 'legs') { real = dmg * CFG.LEG_MUL; if (!z.low && !z.d.boss) { z.legs -= dmg; if (z.legs <= 0) { z.low = true; z.state = 'fall'; z.st = 0; z.slot = releaseSlot(W, z); emit(W, 'legs', { id: z.id }); } } }
   else if (z.d.vest && !info.blast) { armor = !g.pierce; real = dmg * (g.pierce ? 0.85 : CFG.VEST_MUL); }
   if (z.d.boss && z.state === 'wind') real *= 1.8;
-  z.hp -= real; z.slow = Math.min(1, z.slow + (z.d.boss ? 0.04 : CFG.STAGGER) * (part === 'head' ? 1.2 : 1)); if (!z.d.boss) z.push += (info.push || 0) * (part === 'torso' ? 1 : 0.6);
+  z.hp -= real; z.slow = Math.min(1, z.slow + (z.d.boss ? 0.04 : CFG.STAGGER) * (part === 'head' ? 1.2 : 1)); if (!z.d.boss && info.push) z.push = Math.max(z.push, Math.min(z.push + info.push * (part === 'torso' ? 1 : 0.6) * (info.blast ? 1 : clampN((CFG.PUSH_END - (z.s - W.base)) / 9, 0, 1)), z.d.tough ? CFG.PUSH_TOUGH : info.blast ? 3 : CFG.PUSH_MAX) * (1 - W.rage));   // издалека пуля не толкает
   z.slow = Math.min(1, z.slow + (info.blast || z.d.boss ? 0 : 0.18 * has(W.run, 'heavy')));
   if (g.fire && !info.blast && !info.burn && !z.d.aflame) z.burn = CFG.BURN_T;
   if (!info.burn) emit(W, 'hit', { id: z.id, part, armor, dmg: real, p: info.p, d: info.d, blast: info.blast });
@@ -352,7 +355,7 @@ function stepZombie(W, z, dt) {
   // шаг: место у баррикады достаётся ближним, остальные ждут за ними
   if (z.slot < 0 && dist < 6 && !d.boss) for (let i = 0; i < W.slots.length; i++) if (W.slots[i] === null) { W.slots[i] = z.id; z.slot = i; break; }
   const goalX = d.boss ? 0 : z.slot >= 0 ? CFG.SLOTS[z.slot] : dist > 9 ? z.lane : z.lane * 0.6, stop = z.slot >= 0 || d.boss ? CFG.FENCE + (d.boss ? 0.6 : 0) : CFG.FENCE + 1.7;
-  let v = z.v * (1 - 0.85 * z.slow) * (z.low && !d.low ? 0.75 : 1), wantX = goalX; const wr = has(W.run, 'wire');
+  let v = z.v * (1 + (d.boss ? 0 : CFG.RAGE_V * W.rage)) * (1 - 0.85 * z.slow * (1 - 0.7 * W.rage)) * (z.low && !d.low ? 0.75 : 1), wantX = goalX; const wr = has(W.run, 'wire');
   if (wr && dist < 5.5) { v *= 1 - FX.wireSlow * wr; if (dist < 3.4) { hurt(W, z, FX.wireDps * wr * Math.sqrt(W.def.hp) * dt * (d.boss ? 0.4 : 1), 'torso', { burn: true, blast: true }); if (z.state === 'dead') return; } }
   if (d.weave && dist > 4) wantX += Math.sin(z.st * 2.6 + z.ph) * d.weave;
   for (const [bx, bs, br] of W.blocks) if (z.s > bs - 0.6 && z.s < bs + 5 && Math.abs(wantX - bx) < br + 0.35) wantX = bx + Math.sign(-bx) * (br + 0.5);
@@ -380,6 +383,7 @@ function step(W) {
   const dt = CFG.DT; if (W.done) { W.t += dt; return; }
   W.t += dt; W.safe = Math.max(0, W.safe - dt); W.kick = Math.max(0, W.kick - dt * 5); W.heat = Math.max(0, W.heat - dt * 0.12); W.moved = Math.max(0, (W.moved || 0) - dt);
   W.fresh = Math.max(0, W.fresh - dt); W.slow = Math.max(0, W.slow - dt); W.slowCd = Math.max(0, W.slowCd - dt); if (W.furyT > 0 && (W.furyT -= dt) <= 0) W.fury = 0;
+  if (!W.def.boss) { const r = clampN((W.t - W.due - CFG.RAGE_AT) / CFG.RAGE_T, 0, 1); if (r > 0 && !W.rage && W.left > 2) emit(W, 'rage', {}); W.rage = r; }
   if (W.fuses.length) { const go = []; W.fuses = W.fuses.filter((f) => (f.t -= dt) > 0 || (go.push(f), false)); for (const f of go) explode(W, f.x, f.y, f.s, f.src, f.r, f.dmg); }
   while (W.q.length && W.z.reduce((n, z) => n + (z.state !== 'dead'), 0) < CFG.ALIVE_MAX && (W.q[0].t <= W.t || (W.z.every((z) => z.state === 'dead') && W.q[0].t - W.t < 6 && (W.t += 0, W.skip = (W.skip || 0) + dt) > 0.8))) { const n = W.q.shift(), sh = Math.max(0, n.t - W.t); if (sh > 0) for (const o of W.q) o.t -= sh; W.skip = 0; spawn(W, n.type, n.from); }
   for (const z of W.z) if (z.state === 'dead') z.st += dt; else stepZombie(W, z, dt);
